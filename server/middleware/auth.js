@@ -39,3 +39,33 @@ export const authenticateTokenOptional = (req, res, next) => {
   });
 };
 
+export const authenticateJwtOrApiKey = (apiKeyEnvName = 'CONVERSAS_API_KEY') => (req, res, next) => {
+  const authHeader = req.headers['authorization'];
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const headerKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
+  const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+  const cookieToken = req.cookies?.session_token || '';
+
+  const configuredApiKey = (process.env[apiKeyEnvName] || '').trim();
+  if (
+    configuredApiKey &&
+    (bearer === configuredApiKey || headerKey === configuredApiKey || queryToken === configuredApiKey)
+  ) {
+    req.user = { role: 'api_key', authType: 'api_key' };
+    return next();
+  }
+
+  const jwtToken = bearer || cookieToken;
+  if (!jwtToken) {
+    return res.status(401).json({ error: 'Não autorizado. Informe um token JWT válido ou X-API-Key.' });
+  }
+
+  jwt.verify(jwtToken, JWT_SECRET, (err, user) => {
+    if (err) {
+      return res.status(401).json({ error: 'Token inválido ou expirado.' });
+    }
+    req.user = user;
+    return next();
+  });
+};
+

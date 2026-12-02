@@ -110,7 +110,7 @@ export const fetchOnetyTransbordos = async () => {
  * @returns {Promise<Object|null>}
  */
 export const fetchTaskDetails = async (taskId) => {
-  if (!taskId) return null;
+  if (!taskId || String(taskId).startsWith('mock-')) return null;
   try {
     // 1. Prioriza endpoint unificado do backend (tarefa + pai PR + anexos reais)
     const directRes = await fetch(`/api/onety/tarefa-detalhes/${taskId}`).catch(() => null);

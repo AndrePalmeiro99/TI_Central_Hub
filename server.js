@@ -16,6 +16,7 @@ import { createLgpdRouter } from './server/routes/lgpd.routes.js';
 import { createAdminRouter } from './server/routes/admin.routes.js';
 import { createMetadataRouter } from './server/routes/metadata.routes.js';
 import { createOnetyRouter, createOnetyProxy } from './server/routes/onety.routes.js';
+import { createConversasRouter } from './server/routes/conversas.routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -112,6 +113,7 @@ app.use('/api/lgpd', createLgpdRouter({ pool }));
 app.use('/api', createAdminRouter({ pool, memoryStore }));
 app.use('/api', createMetadataRouter({ pool, memoryStore }));
 app.use('/api', createOnetyRouter({ pool }));
+app.use('/api', createConversasRouter());
 app.use('/onety-proxy', createOnetyProxy());
 
 // Servir frontend compilado em produção

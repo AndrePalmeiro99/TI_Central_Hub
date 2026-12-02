@@ -12,6 +12,7 @@ import AdminPanel from './components/AdminPanel';
 import MonthlyHistoryModal from './components/MonthlyHistoryModal';
 import OperacionalMetricModal from './components/OperacionalMetricModal';
 import ProfileEditSection from './components/ProfileEditSection';
+import ConversasPanel from './components/ConversasPanel';
 
 function App() {
   const [session, setSession] = useState(null);
@@ -279,7 +280,7 @@ function App() {
 
   // ─── BATCH SYNC: Varre tarefas pendentes em background para atualizar os cards ───
   useEffect(() => {
-    if (!dashboardData || dashboardData.length === 0 || batchSyncPaused) return;
+    if (!dashboardData || dashboardData.length === 0 || batchSyncPaused || usingMock) return;
 
     const runBatchSync = async () => {
       const pending = dashboardData.filter(t => t.status === 'no_prazo' || t.status === 'atrasada');
@@ -350,7 +351,7 @@ function App() {
       clearTimeout(tId);
       clearInterval(interval);
     };
-  }, [dashboardData, batchSyncPaused]);
+  }, [dashboardData, batchSyncPaused, usingMock]);
 
 
   // Compute duplicate CNPJs dynamically
@@ -1985,6 +1986,14 @@ function App() {
                   ) : null;
                 })()}
               </button>}
+              {isAuthorized && (
+                <button
+                  className={`tab-btn ${activeTab === 'conversas' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('conversas')}
+                >
+                  Conversas
+                </button>
+              )}
             </div>
   
             <div className="profile-menu" onClick={() => setShowProfileModal(true)} style={{ cursor: 'pointer' }}>
@@ -2588,6 +2597,8 @@ function App() {
                   </div>
                 );
               })()
+            ) : activeTab === 'conversas' ? (
+              <ConversasPanel session={session} />
             ) : (
               <div className="glass-panel" style={{ padding: '2.5rem' }}>
                 <AdminPanel session={session} />

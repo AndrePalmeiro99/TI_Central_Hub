@@ -130,6 +130,238 @@ export function createOnetyRouter({ pool } = {}) {
     }
   });
 
+  // Solicitações reais de Saída de Clientes (Processos 113/307 + filhas 106/107/108)
+  const parseCompetencia = (descricao, fallbackDate) => {
+    const match = (descricao || '').match(
+      /(?:[úu]ltima\s+compet[êe]ncia(?:\s+de\s+entrega)?|compet[êe]ncia(?:\s+de\s+entrega)?)\s*[:\-]?\s*(\d{1,2})\s*\/\s*(\d{2,4})/i
+    );
+    if (match) {
+      const mes = String(match[1]).padStart(2, '0');
+      const ano = match[2].length === 2 ? `20${match[2]}` : match[2];
+      return `${mes}/${ano}`;
+    }
+    if (fallbackDate) {
+      const d = new Date(fallbackDate);
+      if (!isNaN(d.getTime())) {
+        return `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+      }
+    }
+    return 'N/A';
+  };
+
+  const parseFranquia = (descricao) => {
+    const firstLine = (descricao || '').split(/\r?\n/)[0] || '';
+    const idx = firstLine.indexOf('-');
+    if (idx !== -1) {
+      const nome = firstLine.slice(idx + 1).trim();
+      if (nome) return nome;
+    }
+    return 'Matriz';
+  };
+
+  const parseSetores = (descricao, filhas, statusPai) => {
+    const norm = (descricao || '')
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    const pendingContabil = filhas.some(c => Number(c.processo_id) === 106);
+    const pendingFiscal = filhas.some(c => Number(c.processo_id) === 107);
+    const pendingDp = filhas.some(c => Number(c.processo_id) === 108);
+
+    const hasTodos = /\bTODOS\b/.test(norm);
+    const descDp = hasTodos || /\b(DP|DEPTO?\s*PESSOAL|DEPARTAMENTO\s*PESSOAL|TRABALHISTA)\b/.test(norm);
+    const descFiscal = hasTodos || /\bFISCAL\b/.test(norm);
+    const descContabil = hasTodos || /\bCONTABIL\b/.test(norm);
+
+    const dpEnvolvido = descDp || pendingDp;
+    const fiscalEnvolvido = descFiscal || pendingFiscal;
+    const contabilEnvolvido = descContabil || pendingContabil;
+
+    let setores;
+    if (!dpEnvolvido && !fiscalEnvolvido && !contabilEnvolvido) {
+      setores = {
+        dp: { envolvido: true, concluido: true },
+        fiscal: { envolvido: true, concluido: true },
+        contabil: { envolvido: true, concluido: true }
+      };
+    } else {
+      setores = {
+        dp: { envolvido: dpEnvolvido, concluido: dpEnvolvido && !pendingDp },
+        fiscal: { envolvido: fiscalEnvolvido, concluido: fiscalEnvolvido && !pendingFiscal },
+        contabil: { envolvido: contabilEnvolvido, concluido: contabilEnvolvido && !pendingContabil }
+      };
+    }
+
+    return {
+      ...setores,
+      ti: {
+        envolvido: true,
+        concluido: (statusPai || '').toLowerCase().startsWith('conclu')
+      }
+    };
+  };
+
+  router.get('/onety/saidas-completas', async (req, res) => {
+    try {
+      const token = await getOnetyBearerToken();
+      if (!token) {
+        return res.json([]);
+      }
+
+      const incluirTestes = req.query.incluir_testes === 'true';
+      const defaultEmpId = Number(ONETY_EMPRESA_ID) || 23;
+
+      // 1. Descobre todas as empresas acessíveis ao usuário Onety
+      const empresasMap = new Map();
+      try {
+        const empResp = await fetch(`${ONETY_BACKEND_URL}/empresas`, {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'X-Empresa-Id': String(defaultEmpId),
+            'Content-Type': 'application/json'
+          }
+        });
+        if (empResp.ok) {
+          const empJson = await empResp.json().catch(() => []);
+          const empList = Array.isArray(empJson) ? empJson : (empJson?.empresas || empJson?.data || []);
+          for (const e of empList) {
+            const eid = Number(e?.id);
+            if (eid) {
+              empresasMap.set(eid, (e.nome || e.razaoSocial || e.razao_social || `Empresa ${eid}`).trim());
+            }
+          }
+        }
+      } catch {}
+
+      if (!empresasMap.has(defaultEmpId)) {
+        empresasMap.set(defaultEmpId, 'Matriz');
+      }
+
+      const empresas = [...empresasMap.entries()].map(([id, nome]) => ({ id, nome }));
+
+      // 2. Consulta /gestao/tarefas/todas/<empresaId> para cada empresa acessível
+      const saidasPorEmpresa = await Promise.all(
+        empresas.map(async (emp) => {
+          try {
+            const resp = await fetch(`${ONETY_BACKEND_URL}/gestao/tarefas/todas/${emp.id}`, {
+              headers: {
+                'Authorization': `Bearer ${token}`,
+                'X-Empresa-Id': String(emp.id),
+                'Content-Type': 'application/json'
+              }
+            });
+            if (!resp.ok) return [];
+            const rawTasks = await resp.json().catch(() => []);
+            if (!Array.isArray(rawTasks)) return [];
+
+            const byId = new Map();
+            const filhasPorPai = new Map();
+            const paisComFilha69 = new Set();
+
+            for (const task of rawTasks) {
+              byId.set(task.id, task);
+              const procId = Number(task.processo_id);
+              if ([106, 107, 108].includes(procId) && task.tarefa_pai_id) {
+                const list = filhasPorPai.get(task.tarefa_pai_id) || [];
+                list.push(task);
+                filhasPorPai.set(task.tarefa_pai_id, list);
+              }
+              if (procId === 69 && task.tarefa_pai_id) {
+                paisComFilha69.add(task.tarefa_pai_id);
+              }
+            }
+
+            return rawTasks
+              .filter(t => {
+                const procId = Number(t.processo_id);
+                const isBackoffice = procId === 113 || procId === 307;
+                const isEscritorio = procId === 69 || (procId === 67 && !paisComFilha69.has(t.id));
+                if (!isBackoffice && !isEscritorio) return false;
+
+                if (!incluirTestes) {
+                  const nome = (t.cliente_nome || '').trim();
+                  const parentDesc = t.tarefa_pai_id ? (byId.get(t.tarefa_pai_id)?.descricao || '') : '';
+                  const desc = `${t.descricao || ''} ${parentDesc}`;
+                  if (/^teste(\s|$)/i.test(nome) || /\bteste\b/i.test(desc)) return false;
+                }
+                return true;
+              })
+              .map(t => {
+                const procId = Number(t.processo_id);
+                const isEscritorio = procId === 69 || procId === 67;
+                const parentTask = t.tarefa_pai_id ? byId.get(t.tarefa_pai_id) : null;
+                const descFinal = (t.descricao || '').trim() || (parentTask?.descricao || '').trim();
+                const filhas = filhasPorPai.get(t.id) || (t.tarefa_pai_id ? (filhasPorPai.get(t.tarefa_pai_id) || []) : []);
+                const nomeCliente = (t.cliente_nome || t.assunto || 'Cliente Sem Nome').trim();
+
+                const setores = isEscritorio && filhas.length === 0
+                  ? {
+                      dp: { envolvido: false, concluido: false },
+                      fiscal: { envolvido: false, concluido: false },
+                      contabil: { envolvido: false, concluido: false },
+                      ti: {
+                        envolvido: true,
+                        concluido: (t.status || '').toLowerCase().startsWith('conclu')
+                      }
+                    }
+                  : parseSetores(descFinal, filhas, t.status);
+
+                const franquia = isEscritorio
+                  ? (emp.nome || parseFranquia(descFinal))
+                  : parseFranquia(descFinal);
+
+                return {
+                  id: t.id,
+                  processo_id: t.processo_id,
+                  tipo_saida: isEscritorio ? 'escritorio' : 'backoffice',
+                  inativar_sistema: isEscritorio,
+                  empresa_origem_id: emp.id,
+                  empresa_origem: emp.nome,
+                  assunto: t.assunto || (isEscritorio ? 'Saída de Cliente - TI' : 'Saída do Cliente - Back Office'),
+                  descricao: descFinal,
+                  franquia,
+                  cliente: {
+                    id: t.cliente_id || '',
+                    nome: nomeCliente,
+                    cnpj: t.cliente_cnpj || null
+                  },
+                  cliente_nome: nomeCliente,
+                  cnpj: t.cliente_cnpj || null,
+                  responsavel: { nome: t.responsavel || (isEscritorio ? 'TI / Franquia' : 'Backoffice') },
+                  data_criacao: t.criado_em,
+                  data_prazo: t.data_prazo,
+                  data_conclusao: t.data_conclusao,
+                  status: t.status || 'pendente',
+                  status_cliente: t.status_cliente || null,
+                  competencia_saida: parseCompetencia(descFinal, t.data_prazo || t.criado_em),
+                  setores,
+                  filhas_pendentes: filhas.map(c => ({
+                    id: c.id,
+                    processo_id: c.processo_id,
+                    assunto: c.assunto,
+                    responsavel: c.responsavel || null,
+                    data_prazo: c.data_prazo || null
+                  }))
+                };
+              });
+          } catch {
+            return [];
+          }
+        })
+      );
+
+      const saidas = saidasPorEmpresa
+        .flat()
+        .sort((a, b) => new Date(b.data_criacao || 0) - new Date(a.data_criacao || 0));
+
+      return res.json(saidas);
+    } catch (err) {
+      console.error('[Onety API] Erro ao buscar saídas completas:', err.message);
+      return res.json([]);
+    }
+  });
+
   // Métricas TV (Processo 62)
   const tvHandler = async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');

@@ -23,6 +23,8 @@ function App() {
   const [hideNav, setHideNav] = useState(false);
   const [queueFilter, setQueueFilter] = useState('pendentes');
   const [searchTerm, setSearchTerm] = useState('');
+  const [saidasSearch, setSaidasSearch] = useState('');
+  const [saidasFilter, setSaidasFilter] = useState('todos');
   const [selectedTask, setSelectedTask] = useState(null);
   const [visibleCount, setVisibleCount] = useState(12);
   const [visibleCountLogs, setVisibleCountLogs] = useState(10);
@@ -1974,7 +1976,9 @@ function App() {
                   if (!rescisoes) return null;
                   const seen = new Set();
                   const uniqueCount = rescisoes.filter(r => {
-                    const key = `${r.cnpj || ''}-${r.cliente_nome || ''}`.toUpperCase().replace(/\D/g, '');
+                    const cleanCnpj = (r.cnpj || '').replace(/\D/g, '');
+                    const tipoKey = r.tipo_saida || 'backoffice';
+                    const key = `${tipoKey}:${cleanCnpj || (r.cliente_nome || r.id || '').toString().trim().toUpperCase()}`;
                     if (seen.has(key)) return false;
                     seen.add(key);
                     return !r.finalizado;
@@ -2437,25 +2441,98 @@ function App() {
               (() => {
                 const seen = new Set();
                 const uniqueRescisoes = (rescisoes || []).filter(r => {
-                  const key = `${r.cnpj || ''}-${r.cliente_nome || ''}`.toUpperCase().replace(/\D/g, '');
+                  const cleanCnpj = (r.cnpj || '').replace(/\D/g, '');
+                  const tipoKey = r.tipo_saida || 'backoffice';
+                  const key = `${tipoKey}:${cleanCnpj || (r.cliente_nome || r.id || '').toString().trim().toUpperCase()}`;
                   if (seen.has(key)) return false;
                   seen.add(key);
                   return true;
                 });
 
+                const getStatusFlags = (r) => {
+                  const s = r.setores || {};
+                  const dpOk = !s.dp?.envolvido || s.dp?.concluido;
+                  const fiscalOk = !s.fiscal?.envolvido || s.fiscal?.concluido;
+                  const contabilOk = !s.contabil?.envolvido || s.contabil?.concluido;
+                  const allSetoresOk = dpOk && fiscalOk && contabilOk;
+                  const isFinalizado = Boolean(r.finalizado || s.ti?.concluido);
+                  return { allSetoresOk, isFinalizado };
+                };
+
+                const termoSaida = saidasSearch.trim().toLowerCase();
+                const filteredRescisoes = uniqueRescisoes.filter(r => {
+                  const { allSetoresOk, isFinalizado } = getStatusFlags(r);
+                  if (saidasFilter === 'escritorio' && r.tipo_saida !== 'escritorio') return false;
+                  if (saidasFilter === 'liberado_ti' && (!allSetoresOk || isFinalizado)) return false;
+                  if (saidasFilter === 'aguardando' && (allSetoresOk || isFinalizado)) return false;
+                  if (saidasFilter === 'finalizado' && !isFinalizado) return false;
+                  if (!termoSaida) return true;
+                  const hay = `${r.cliente_nome || ''} ${r.cnpj || ''} ${r.franquia || ''} ${r.motivo || ''}`.toLowerCase();
+                  return hay.includes(termoSaida);
+                });
+
                 return (
                   <div className="glass-panel" style={{ padding: '2.5rem' }}>
-                    <div style={{ marginBottom: '2rem' }}>
-                      <h2 className="font-outfit" style={{ marginBottom: '0.5rem' }}>Fluxo de Saída de Clientes</h2>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                        Acompanhamento de rescisões. Quando todos os setores (DP, Fiscal, Contábil) concluírem, a inativação pelo TI é liberada.
-                      </p>
+                    <div style={{ marginBottom: '1.5rem', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-end', gap: '1rem' }}>
+                      <div>
+                        <h2 className="font-outfit" style={{ marginBottom: '0.5rem' }}>Fluxo de Saída de Clientes</h2>
+                        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+                          Acompanhamento de rescisões. Quando todos os setores (DP, Fiscal, Contábil) concluírem, a inativação pelo TI é liberada.
+                        </p>
+                      </div>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                        Exibindo {filteredRescisoes.length} de {uniqueRescisoes.length} cliente(s)
+                      </span>
                     </div>
 
-                    {(!uniqueRescisoes || uniqueRescisoes.length === 0) ? (
+                    {uniqueRescisoes.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
+                        <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '380px' }}>
+                          <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+                          <input
+                            type="search"
+                            value={saidasSearch}
+                            onChange={(e) => setSaidasSearch(e.target.value)}
+                            placeholder="Buscar cliente, CNPJ ou franquia..."
+                            style={{
+                              width: '100%',
+                              padding: '0.55rem 0.85rem 0.55rem 2.2rem',
+                              borderRadius: '10px',
+                              border: '1px solid var(--border-input, var(--border-light))',
+                              background: 'var(--bg-input, rgba(255,255,255,0.04))',
+                              color: 'var(--text-main)',
+                              fontSize: '0.85rem',
+                              outline: 'none'
+                            }}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                          {[
+                            { id: 'todos', label: 'Todos' },
+                            { id: 'escritorio', label: 'Saída Escritório (TI)' },
+                            { id: 'liberado_ti', label: 'Liberado para TI' },
+                            { id: 'aguardando', label: 'Aguardando Setores' },
+                            { id: 'finalizado', label: 'Finalizados' }
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className={`tab-btn ${saidasFilter === opt.id ? 'active' : ''}`}
+                              onClick={() => setSaidasFilter(opt.id)}
+                              style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem' }}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {(!filteredRescisoes || filteredRescisoes.length === 0) ? (
                       <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
-                        <p style={{ fontSize: '1.1rem' }}>Nenhuma rescisão registrada.</p>
-                        <p style={{ fontSize: '0.85rem', marginTop: '0.5rem' }}>Os registros de saída são criados pelo Backoffice Hub.</p>
+                        <p style={{ fontSize: '1.1rem' }}>Nenhuma rescisão encontrada.</p>
+                        <p style={{ fontSize: '0.85rem', marginTop: '0.5rem' }}>Os registros de saída são sincronizados do Onety e Backoffice Hub.</p>
                       </div>
                     ) : (
                       <div style={{ overflowX: 'auto' }}>
@@ -2473,7 +2550,7 @@ function App() {
                             </tr>
                           </thead>
                           <tbody>
-                            {uniqueRescisoes.map((r) => {
+                            {filteredRescisoes.map((r) => {
                               const setores = r.setores || {};
                               const dpOk = !setores.dp?.envolvido || setores.dp?.concluido;
                               const fiscalOk = !setores.fiscal?.envolvido || setores.fiscal?.concluido;
@@ -2505,7 +2582,10 @@ function App() {
                                   <td 
                                     style={{ padding: '12px 16px', cursor: 'pointer' }}
                                     onClick={() => {
-                                      const matchedTask = dashboardData.find(d => d.cnpj && d.cnpj.replace(/\D/g, '') === (r.cnpj || '').replace(/\D/g, ''));
+                                      const cleanRCnpj = (r.cnpj || '').replace(/\D/g, '');
+                                      const matchedTask = cleanRCnpj
+                                        ? dashboardData.find(d => d.cnpj && d.cnpj.replace(/\D/g, '') === cleanRCnpj)
+                                        : null;
                                       if (matchedTask) {
                                         setSelectedTask(matchedTask);
                                       } else {
@@ -2513,20 +2593,31 @@ function App() {
                                           id: r.id,
                                           empresa_nome: r.cliente_nome,
                                           cnpj: r.cnpj || 'N/A',
-                                          franquia: 'Matriz',
+                                          franquia: r.franquia || 'Matriz',
                                           software_origem: 'Rescisão',
                                           status: 'rescisao',
                                           created_at: r.created_at || new Date().toISOString(),
-                                          descricao: `Processo de rescisão e desligamento de cliente. Motivo: ${r.motivo || 'Não especificado'}. Competência de saída: ${r.competencia_saida || 'N/A'}.`,
-                                          colaborador: 'Backoffice / TI',
+                                          descricao: r.descricao || `Processo de rescisão e desligamento de cliente. Motivo: ${r.motivo || 'Não especificado'}. Competência de saída: ${r.competencia_saida || 'N/A'}.`,
+                                          colaborador: r.responsavel || 'Backoffice / TI',
                                           is_cancelled: false,
                                           contrato_aceite: true
                                         });
                                       }
                                     }}
                                   >
-                                    <div style={{ fontWeight: '700', fontSize: '0.9rem', color: 'var(--accent-blue)', display: 'flex', alignItems: 'center', gap: '6px' }} className="hover-bright">
+                                    <div style={{ fontWeight: '700', fontSize: '0.9rem', color: 'var(--accent-blue)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }} className="hover-bright">
                                       <span>{r.cliente_nome || 'N/A'}</span>
+                                      <span style={{
+                                        padding: '2px 7px',
+                                        borderRadius: '999px',
+                                        fontSize: '0.62rem',
+                                        fontWeight: 700,
+                                        background: r.tipo_saida === 'escritorio' ? 'rgba(239, 68, 68, 0.14)' : 'rgba(59, 130, 246, 0.14)',
+                                        color: r.tipo_saida === 'escritorio' ? 'var(--accent-red)' : 'var(--accent-blue)',
+                                        border: `1px solid ${r.tipo_saida === 'escritorio' ? 'rgba(239, 68, 68, 0.3)' : 'rgba(59, 130, 246, 0.25)'}`
+                                      }}>
+                                        {r.tipo_saida === 'escritorio' ? 'Escritório · Inativar Sistema' : 'Backoffice'}
+                                      </span>
                                       <span style={{ fontSize: '0.65rem', opacity: 0.5, fontWeight: 'normal' }}>(Detalhes)</span>
                                     </div>
                                     {r.motivo && <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: '2px' }}>{r.motivo}</div>}

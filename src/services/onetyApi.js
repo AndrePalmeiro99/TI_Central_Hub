@@ -84,6 +84,13 @@ export const fetchOnetyPrTasks = async () => {
  */
 export const fetchOnetySaidas = async () => {
   try {
+    const directRes = await fetch('/api/onety/saidas-completas').catch(() => null);
+    if (directRes && directRes.ok) {
+      const data = await directRes.json().catch(() => []);
+      if (Array.isArray(data) && data.length > 0) {
+        return data;
+      }
+    }
     return await fetchWithFallback('/api/saidas', 'gestao/saidas-externo/tarefas', 'tipo=todos');
   } catch (error) {
     console.error('Falha ao buscar saídas do Onety:', error);

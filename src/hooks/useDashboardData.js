@@ -1164,57 +1164,73 @@ export function useDashboardData(session, autoRefreshEnabled = true) {
           });
 
         const formattedSaidasOnety = (saidasData || []).map(s => {
-          const taskCnpj = s.cliente?.cnpj || s.cliente?.identificador || s.empresa?.cnpj || s.empresa?.identificador || 'N/A';
+          const taskCnpj = s.cnpj || s.cliente?.cnpj || s.cliente?.identificador || s.empresa?.cnpj || s.empresa?.identificador || 'N/A';
           const cleanCnpj = taskCnpj.replace(/\D/g, '');
-          const localMeta = metaMap[String(s.id)] || metaMap[`saida-${cleanCnpj}`] || {};
+          const localMeta = metaMap[String(s.id)] || (cleanCnpj ? metaMap[`saida-${cleanCnpj}`] : null) || {};
           
           const dateObj = new Date(s.data_prazo || s.data_criacao || Date.now());
           const compStr = !isNaN(dateObj.getTime())
             ? `${String(dateObj.getMonth() + 1).padStart(2, '0')}/${dateObj.getFullYear()}`
             : 'N/A';
 
-          let parsedSectors = {
+          let parsedSectors = s.setores ? JSON.parse(JSON.stringify(s.setores)) : {
             dp: { envolvido: true, concluido: false },
             fiscal: { envolvido: true, concluido: false },
             contabil: { envolvido: true, concluido: false },
             ti: { envolvido: true, concluido: s.status === 'concluida' }
           };
 
+          let localObj = null;
           if (localMeta.observacoes) {
             try {
               const obj = JSON.parse(localMeta.observacoes);
-              if (obj && obj.tipo === 'rescisao' && obj.setores) {
-                parsedSectors = obj.setores;
+              if (obj && obj.tipo === 'rescisao') {
+                localObj = obj;
+                if (s.setores) {
+                  parsedSectors.ti = {
+                    envolvido: true,
+                    concluido: Boolean(obj.setores?.ti?.concluido || obj.finalizado)
+                  };
+                } else if (obj.setores) {
+                  parsedSectors = obj.setores;
+                }
               }
             } catch (e) {}
           }
 
-          const finalizadoVal = localMeta.observacoes ? (() => {
-            try {
-              return JSON.parse(localMeta.observacoes).finalizado || s.status === 'concluida';
-            } catch(e) { return s.status === 'concluida'; }
-          })() : s.status === 'concluida';
+          const finalizadoVal = localObj
+            ? Boolean(localObj.finalizado || parsedSectors.ti?.concluido)
+            : Boolean(parsedSectors.ti?.concluido || s.status === 'concluida');
 
-          const compFinal = localMeta.observacoes ? (() => {
-            try {
-              return JSON.parse(localMeta.observacoes).competencia_saida || compStr;
-            } catch(e) { return compStr; }
-          })() : compStr;
+          const compFinal = (s.competencia_saida && s.competencia_saida !== 'N/A')
+            ? s.competencia_saida
+            : (localObj?.competencia_saida || compStr);
 
           return {
             id: String(s.id),
+            processo_id: s.processo_id || s.processo?.id || null,
+            tipo_saida: s.tipo_saida || (Number(s.processo_id || s.processo?.id) === 69 || Number(s.processo_id || s.processo?.id) === 67 ? 'escritorio' : 'backoffice'),
+            inativar_sistema: Boolean(s.inativar_sistema || Number(s.processo_id || s.processo?.id) === 69 || Number(s.processo_id || s.processo?.id) === 67),
+            empresa_origem: s.empresa_origem || s.franqueado || s.franquia || 'Matriz',
             cliente_id: s.cliente?.id || '',
-            cliente_nome: s.cliente?.nome || s.assunto || 'Cliente Sem Nome',
-            responsavel: s.responsavel?.nome || 'Pedro (CF-TI)',
+            cliente_nome: s.cliente_nome || s.cliente?.nome || s.assunto || 'Cliente Sem Nome',
+            responsavel: s.responsavel?.nome || 'Backoffice',
             data_desligamento: s.data_prazo || s.data_criacao || new Date().toISOString(),
-            status: s.status === 'concluida' ? 'concluido' : 'em_andamento',
+            created_at: s.data_criacao || new Date().toISOString(),
+            status: finalizadoVal ? 'concluido' : 'em_andamento',
+            motivo: s.franquia && s.franquia !== 'Matriz'
+              ? `${s.franquia} · ${s.assunto || 'Saída Backoffice'}`
+              : (s.assunto || ''),
+            descricao: s.descricao || '',
+            franquia: s.franquia || 'Matriz',
             observacoes: s.assunto || '',
             sistemas: [s.processo?.nome || 'Desativação de Acesso'],
             updated_at: s.data_conclusao || s.data_criacao,
             cnpj: taskCnpj,
             competencia_saida: compFinal,
             setores: parsedSectors,
-            finalizado: finalizadoVal
+            finalizado: finalizadoVal,
+            filhas_pendentes: s.filhas_pendentes || []
           };
         });
 
